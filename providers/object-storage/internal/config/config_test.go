@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -8,6 +9,69 @@ import (
 	"testing"
 	"time"
 )
+
+func TestLoadGRPCReceiveMessageLimit(t *testing.T) {
+	tests := []struct {
+		name string
+		grpc string
+		want int
+	}{
+		{name: "omitted", want: 4 * 1024 * 1024},
+		{name: "empty section", grpc: "grpc: {}", want: 4 * 1024 * 1024},
+		{name: "minimum", grpc: "grpc: {maxReceiveMessageBytes: 1}", want: 1},
+		{name: "configured", grpc: "grpc: {maxReceiveMessageBytes: 33554432}", want: 32 * 1024 * 1024},
+		{name: "maximum", grpc: "grpc: {maxReceiveMessageBytes: 268435456}", want: 256 * 1024 * 1024},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			document := test.grpc + `
+lobs:
+  maxBytes: 5368709120
+  maxChunkBytes: 65536
+  retention: 5m
+backends:
+  primary: {type: s3, region: eu-west-1}
+buckets:
+  media: {backend: primary, name: media}
+`
+			configuration, err := Load(writeConfig(t, document))
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if got := configuration.GRPC.MaxReceiveMessageBytes; got != test.want {
+				t.Fatalf("gRPC receive limit = %d, want %d", got, test.want)
+			}
+			if configuration.Lobs.MaxBytes != 5*1024*1024*1024 ||
+				configuration.Lobs.MaxChunkBytes != 64*1024 ||
+				configuration.Lobs.Retention != 5*time.Minute {
+				t.Fatalf("independent LOB limits = %+v", configuration.Lobs)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidGRPCReceiveMessageLimit(t *testing.T) {
+	for _, value := range []string{
+		"0", "-1", "268435457", "2147483648", "5368709120",
+		"18446744073709551615", "18446744073709551616",
+		"33554432.5", "33554432.0", "1e100", `"33554432"`, "null", "true", "[]", "{}",
+	} {
+		t.Run(value, func(t *testing.T) {
+			document := fmt.Sprintf(`
+grpc:
+  maxReceiveMessageBytes: %s
+backends:
+  primary: {type: s3, region: eu-west-1}
+buckets:
+  media: {backend: primary, name: media}
+`, value)
+			_, err := Load(writeConfig(t, document))
+			if err == nil || !strings.Contains(err.Error(), "grpc.maxReceiveMessageBytes") {
+				t.Fatalf("Load() error = %v, want invalid gRPC limit", err)
+			}
+		})
+	}
+}
 
 func TestLoadNormalizesMultipleBuckets(t *testing.T) {
 	path := writeConfig(t, `

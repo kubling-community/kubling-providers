@@ -100,6 +100,33 @@ The current provider protocol carries mutation BLOB values inline. Large
 object reads already stream through LOB references, while streamed mutation
 input requires a future additive protocol capability.
 
+`lobs.maxBytes` limits one object's content, and `lobs.maxChunkBytes` limits
+each streamed read chunk. `grpc.maxReceiveMessageBytes` separately limits the
+complete incoming Protobuf message, including BLOBs, fields, user metadata and
+all rows in a batch. It defaults to 4 MiB, preserving the previous receive
+limit when omitted. Set it to an integer from 1 to 268435456 bytes (256 MiB);
+zero does not mean unlimited. Invalid values stop startup before any backend
+or listener is opened.
+
+For inline writes containing up to 16 MiB of content, a 32 MiB message budget
+leaves room for the rest of the request:
+
+```yaml
+grpc:
+  maxReceiveMessageBytes: 33554432
+lobs:
+  maxBytes: 5368709120
+  maxChunkBytes: 65536
+  retention: 5m
+```
+
+A message budget equal to the file size is insufficient because of Protobuf
+overhead. Raising the object limit does not raise the message budget. Inline
+writes buffer the request in memory; allow for concurrent requests when
+choosing a budget. Clients and proxies may impose their own message limits.
+An oversized request returns gRPC `RESOURCE_EXHAUSTED` before the provider
+handler runs, so it may not produce a storage-backend error log.
+
 ## Semantic model
 
 The provider publishes a source-local semantic fragment for the common stored

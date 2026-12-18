@@ -119,9 +119,7 @@ func run(listenAddress string, configPath string, options runOptions) error {
 	defer listener.Close()
 
 	service := providersdk.NewServer(implementation)
-	grpcServer := grpc.NewServer()
-	providerv1.RegisterProviderServiceServer(grpcServer, service)
-	reflection.Register(grpcServer)
+	grpcServer := newGRPCServer(configuration.GRPC, service)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -130,11 +128,19 @@ func run(listenAddress string, configPath string, options runOptions) error {
 		"address", listener.Addr().String(),
 		"backends", len(configuration.Backends),
 		"buckets", len(configuration.Buckets),
+		"max_receive_message_bytes", configuration.GRPC.MaxReceiveMessageBytes,
 	)
 	serveErr := serveGRPC(ctx, grpcServer, listener, configuration.ShutdownGracePeriod)
 	connectionErr := service.Close(context.Background())
 	backendErr := implementation.Close()
 	return errors.Join(serveErr, connectionErr, backendErr)
+}
+
+func newGRPCServer(configuration config.GRPC, service providerv1.ProviderServiceServer) *grpc.Server {
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(configuration.MaxReceiveMessageBytes))
+	providerv1.RegisterProviderServiceServer(server, service)
+	reflection.Register(server)
+	return server
 }
 
 func buildStores(ctx context.Context, configuration config.Config) (map[string]backend.Store, error) {

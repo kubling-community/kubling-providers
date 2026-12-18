@@ -19,12 +19,14 @@ import (
 )
 
 const (
-	defaultListenAddress       = ":50051"
-	defaultShutdownGracePeriod = 10 * time.Second
-	defaultMaxLobBytes         = 5 * 1024 * 1024 * 1024
-	defaultMaxLobChunkBytes    = 256 * 1024
-	defaultLobRetention        = 5 * time.Minute
-	maxConfiguredLobChunkBytes = 4 * 1024 * 1024
+	defaultListenAddress                 = ":50051"
+	defaultShutdownGracePeriod           = 10 * time.Second
+	defaultMaxLobBytes                   = 5 * 1024 * 1024 * 1024
+	defaultMaxLobChunkBytes              = 256 * 1024
+	defaultLobRetention                  = 5 * time.Minute
+	maxConfiguredLobChunkBytes           = 4 * 1024 * 1024
+	defaultGRPCReceiveMessageBytes       = 4 * 1024 * 1024
+	maxConfiguredGRPCReceiveMessageBytes = 256 * 1024 * 1024
 )
 
 var logicalNamePattern = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
@@ -35,12 +37,18 @@ type Config struct {
 	ListenAddress       string
 	LogLevel            slog.Level
 	ShutdownGracePeriod time.Duration
+	GRPC                GRPC
 	Lobs                Lobs
 	Backends            map[string]Backend
 	Buckets             map[string]Bucket
 }
 
-// Lobs controls provider-owned references returned for object content.
+// GRPC controls transport limits independently of object and LOB read limits.
+type GRPC struct {
+	MaxReceiveMessageBytes int
+}
+
+// Lobs controls object size and provider-owned references returned for content.
 type Lobs struct {
 	MaxBytes      uint64
 	MaxChunkBytes uint32
@@ -79,9 +87,14 @@ type fileConfig struct {
 	ListenAddress       string                 `yaml:"listen"`
 	LogLevel            string                 `yaml:"logLevel"`
 	ShutdownGracePeriod string                 `yaml:"shutdownGracePeriod"`
+	GRPC                fileGRPC               `yaml:"grpc"`
 	Lobs                fileLobs               `yaml:"lobs"`
 	Backends            map[string]fileBackend `yaml:"backends"`
 	Buckets             map[string]fileBucket  `yaml:"buckets"`
+}
+
+type fileGRPC struct {
+	MaxReceiveMessageBytes yaml.Node `yaml:"maxReceiveMessageBytes"`
 }
 
 type fileLobs struct {
@@ -168,6 +181,10 @@ func (serialized fileConfig) normalize() (Config, error) {
 	if len(serialized.Buckets) == 0 {
 		return Config{}, errors.New("at least one logical bucket is required")
 	}
+	grpc, err := serialized.GRPC.normalize()
+	if err != nil {
+		return Config{}, err
+	}
 	lobs, err := serialized.Lobs.normalize()
 	if err != nil {
 		return Config{}, err
@@ -217,10 +234,33 @@ func (serialized fileConfig) normalize() (Config, error) {
 		ListenAddress:       listenAddress,
 		LogLevel:            logLevel,
 		ShutdownGracePeriod: gracePeriod,
+		GRPC:                grpc,
 		Lobs:                lobs,
 		Backends:            backends,
 		Buckets:             buckets,
 	}, nil
+}
+
+func (serialized fileGRPC) normalize() (GRPC, error) {
+	node := serialized.MaxReceiveMessageBytes
+	if node.Kind == 0 {
+		return GRPC{MaxReceiveMessageBytes: defaultGRPCReceiveMessageBytes}, nil
+	}
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!int" {
+		return GRPC{}, errors.New("grpc.maxReceiveMessageBytes must be an integer number of bytes")
+	}
+	var maxBytes uint64
+	if err := node.Decode(&maxBytes); err != nil {
+		return GRPC{}, fmt.Errorf("decode grpc.maxReceiveMessageBytes: %w", err)
+	}
+	if maxBytes == 0 || maxBytes > maxConfiguredGRPCReceiveMessageBytes {
+		return GRPC{}, fmt.Errorf(
+			"grpc.maxReceiveMessageBytes must be between 1 and %d bytes",
+			maxConfiguredGRPCReceiveMessageBytes,
+		)
+	}
+	// The bounded uint64 value fits an int on every supported architecture.
+	return GRPC{MaxReceiveMessageBytes: int(maxBytes)}, nil
 }
 
 func (serialized fileLobs) normalize() (Lobs, error) {
