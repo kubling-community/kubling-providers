@@ -2,8 +2,15 @@ listen: 0.0.0.0:50051
 logLevel: info
 shutdownGracePeriod: 10s
 
+grpc:
+  # Complete request budget, including inline BLOBs and Protobuf overhead.
+  # Default: 4194304 (4 MiB). This 32 MiB example leaves room for 16 MiB objects.
+  maxReceiveMessageBytes: 33554432
+
 lobs:
+  # Per-object content limit, independent of the gRPC message budget.
   maxBytes: 5368709120
+  # Maximum content bytes in each streamed read response.
   maxChunkBytes: 262144
   retention: 5m
 
